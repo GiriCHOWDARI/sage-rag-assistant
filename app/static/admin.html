@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Admin — Sage</title>
+  <link rel="stylesheet" href="/style.css" />
+  <style>
+    .grid-2 { display: grid; grid-template-columns: 340px 1fr; gap: 20px; align-items: start; }
+    @media (max-width: 760px) { .grid-2 { grid-template-columns: 1fr; } }
+    .role-select { display: flex; gap: 6px; }
+    .role-select label {
+      flex: 1; display: flex; align-items: center; justify-content: center;
+      border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+      padding: 8px; font-size: 12.5px; font-weight: 500; cursor: pointer; margin: 0;
+      text-transform: none; letter-spacing: 0;
+    }
+    .role-select input { display: none; }
+    .role-select input:checked + span { color: var(--primary); font-weight: 700; }
+    .role-select label:has(input:checked) { border-color: var(--primary); background: var(--primary-faint); }
+    .row-email { font-weight: 500; }
+    .row-actions { text-align: right; white-space: nowrap; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand"><span class="mark">S</span> Sage <span class="badge admin">Admin</span></div>
+    <div class="topbar-actions">
+      <a href="/chat.html"><button class="ghost">Go to chat</button></a>
+      <span class="user-pill" id="user-pill"></span>
+      <button class="ghost" onclick="openChangePasswordModal()">Change password</button>
+      <button class="ghost" onclick="logout()">Log out</button>
+    </div>
+  </div>
+
+  <div class="page">
+    <div class="grid-2">
+      <div class="card card-pad section-gap">
+        <div class="card-header"><h3>Add user</h3></div>
+        <div class="field">
+          <label for="new-email">Email</label>
+          <input id="new-email" type="email" placeholder="person@example.com" />
+        </div>
+        <div class="field">
+          <label for="new-password">Temporary password</label>
+          <input id="new-password" type="password" placeholder="At least 8 characters" />
+        </div>
+        <div class="field">
+          <label>Role</label>
+          <div class="role-select">
+            <label><input type="radio" name="role" value="user" checked /><span>User</span></label>
+            <label><input type="radio" name="role" value="admin" /><span>Admin</span></label>
+          </div>
+        </div>
+        <button class="primary" style="width:100%" onclick="createUser()">Add user</button>
+        <div id="create-status" class="alert"></div>
+      </div>
+
+      <div class="card card-pad">
+        <div class="card-header">
+          <h3>Users</h3>
+          <span class="muted small" id="user-count"></span>
+        </div>
+        <table id="users-table">
+          <thead><tr><th>Email</th><th>Role</th><th>Created</th><th></th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <div id="users-empty" class="empty-state hidden">No users yet.</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Reset password modal -->
+  <div class="modal-backdrop hidden" id="reset-modal">
+    <div class="modal">
+      <h3>Reset password</h3>
+      <p class="muted small" id="reset-target" style="margin: 4px 0 14px;"></p>
+      <div class="field">
+        <label for="reset-password">New temporary password</label>
+        <input id="reset-password" type="password" placeholder="At least 8 characters" />
+      </div>
+      <div id="reset-error" class="alert error"></div>
+      <div class="modal-actions">
+        <button class="ghost" onclick="closeResetModal()">Cancel</button>
+        <button class="primary" onclick="submitReset()">Reset password</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Change password modal -->
+  <div class="modal-backdrop hidden" id="change-password-modal">
+    <div class="modal">
+      <h3>Change password</h3>
+      <div class="field" style="margin-top: 14px;">
+        <label for="cp-current">Current password</label>
+        <input id="cp-current" type="password" />
+      </div>
+      <div class="field">
+        <label for="cp-new">New password</label>
+        <input id="cp-new" type="password" placeholder="At least 8 characters" />
+      </div>
+      <div id="cp-error" class="alert error"></div>
+      <div id="cp-success" class="alert success hidden">Password updated.</div>
+      <div class="modal-actions">
+        <button class="ghost" onclick="closeChangePasswordModal()">Close</button>
+        <button class="primary" onclick="submitChangePassword()">Update password</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+  <script>
+    let resetUserId = null;
+
+    async function loadMe() {
+      try {
+        const me = await api("/api/auth/me");
+        renderUserPill(me);
+      } catch (e) { /* redirected already by api() on 401 */ }
+    }
+
+    async function loadUsers() {
+      const users = await api("/api/admin/users");
+      const tbody = document.querySelector("#users-table tbody");
+      const empty = document.getElementById("users-empty");
+      document.getElementById("user-count").textContent = users.length + (users.length === 1 ? " user" : " users");
+      tbody.innerHTML = "";
+      empty.classList.toggle("hidden", users.length > 0);
+      for (const u of users) {
+        const tr = document.createElement("tr");
+        const tdEmail = document.createElement("td");
+        tdEmail.className = "row-email";
+        tdEmail.textContent = u.email;
+        const tdRole = document.createElement("td");
+        tdRole.innerHTML = `<span class="badge${u.role === "admin" ? " admin" : ""}">${escapeHtml(u.role)}</span>`;
+        const tdCreated = document.createElement("td");
+        tdCreated.className = "muted small";
+        tdCreated.textContent = formatDate(u.created_at);
+        const tdActions = document.createElement("td");
+        tdActions.className = "row-actions";
+        const btn = document.createElement("button");
+        btn.className = "ghost";
+        btn.textContent = "Reset password";
+        btn.onclick = () => openResetModal(u.id, u.email);
+        tdActions.appendChild(btn);
+        tr.append(tdEmail, tdRole, tdCreated, tdActions);
+        tbody.appendChild(tr);
+      }
+    }
+
+    async function createUser() {
+      const email = document.getElementById("new-email").value.trim();
+      const password = document.getElementById("new-password").value;
+      const role = document.querySelector('input[name="role"]:checked').value;
+      const status = document.getElementById("create-status");
+      status.className = "alert";
+      status.textContent = "";
+      if (!email || !password) {
+        status.className = "alert error";
+        status.textContent = "Email and password are required.";
+        return;
+      }
+      try {
+        await api("/api/admin/users", { method: "POST", body: JSON.stringify({ email, password, role }) });
+        status.className = "alert success";
+        status.textContent = "User created.";
+        document.getElementById("new-email").value = "";
+        document.getElementById("new-password").value = "";
+        await loadUsers();
+      } catch (e) {
+        status.className = "alert error";
+        status.textContent = e.message;
+      }
+    }
+
+    function openResetModal(userId, email) {
+      resetUserId = userId;
+      document.getElementById("reset-target").textContent = email;
+      document.getElementById("reset-password").value = "";
+      document.getElementById("reset-error").textContent = "";
+      document.getElementById("reset-modal").classList.remove("hidden");
+    }
+    function closeResetModal() {
+      document.getElementById("reset-modal").classList.add("hidden");
+      resetUserId = null;
+    }
+    async function submitReset() {
+      const pwd = document.getElementById("reset-password").value;
+      const errBox = document.getElementById("reset-error");
+      try {
+        await api(`/api/admin/users/${resetUserId}/reset-password`, {
+          method: "POST", body: JSON.stringify({ new_password: pwd }),
+        });
+        closeResetModal();
+      } catch (e) {
+        errBox.textContent = e.message;
+      }
+    }
+
+    loadMe();
+    loadUsers();
+  </script>
+</body>
+</html>

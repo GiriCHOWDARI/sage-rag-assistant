@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Chat — Sage</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand"><span class="mark">S</span> Sage</div>
+    <div class="topbar-actions">
+      <span class="user-pill" id="user-pill"></span>
+      <button class="ghost" onclick="openChangePasswordModal()">Change password</button>
+      <button class="ghost" onclick="logout()">Log out</button>
+    </div>
+  </div>
+
+  <div class="app-shell">
+    <div class="side-rail">
+      <button class="primary new-chat-btn" onclick="newSession()">+ New chat</button>
+      <h4>Chats</h4>
+      <div id="session-list"></div>
+      <div id="sessions-empty" class="empty-state hidden">No chats yet</div>
+    </div>
+
+    <div class="chat-main">
+      <div class="chat-stream">
+        <div class="chat-stream-inner" id="messages">
+          <div id="messages-empty" class="empty-state">
+            Ask something below, or add a document to the knowledge base first so answers can cite it.
+          </div>
+        </div>
+      </div>
+      <div class="composer-dock">
+        <div class="composer-pill">
+          <input id="message-input" placeholder="Ask something…" />
+          <button class="primary send-btn" id="send-btn" onclick="send()" title="Send">➤</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="kb-rail">
+      <h4>Knowledge base</h4>
+      <div class="dropzone" id="dropzone" onclick="document.getElementById('file-input').click()">
+        <div class="dz-title">Upload a file</div>
+        <div>Drop it here, or click to choose<br />.txt, .md, .csv, .json, .log</div>
+        <input type="file" id="file-input" accept=".txt,.md,.markdown,.csv,.json,.log,text/plain" />
+      </div>
+      <div id="upload-status" class="alert"></div>
+      <button class="link-toggle section-gap" style="margin-top:10px;" onclick="togglePasteBox()" id="paste-toggle">Or paste text instead</button>
+      <div id="paste-box" class="hidden" style="margin-top:10px;">
+        <div class="field">
+          <input id="doc-title" placeholder="Title" />
+        </div>
+        <div class="field">
+          <textarea id="doc-text" placeholder="Paste text to index…"></textarea>
+        </div>
+        <button class="primary" style="width:100%" onclick="uploadDoc()">Ingest</button>
+      </div>
+
+      <h4 style="margin-top:22px;">Documents</h4>
+      <div id="doc-list"></div>
+      <div id="docs-empty" class="empty-state hidden" style="padding: 10px 2px;">No documents yet</div>
+    </div>
+  </div>
+
+  <!-- Change password modal -->
+  <div class="modal-backdrop hidden" id="change-password-modal">
+    <div class="modal">
+      <h3>Change password</h3>
+      <div class="field" style="margin-top: 14px;">
+        <label for="cp-current">Current password</label>
+        <input id="cp-current" type="password" />
+      </div>
+      <div class="field">
+        <label for="cp-new">New password</label>
+        <input id="cp-new" type="password" placeholder="At least 8 characters" />
+      </div>
+      <div id="cp-error" class="alert error"></div>
+      <div id="cp-success" class="alert success hidden">Password updated.</div>
+      <div class="modal-actions">
+        <button class="ghost" onclick="closeChangePasswordModal()">Close</button>
+        <button class="primary" onclick="submitChangePassword()">Update password</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+  <script>
+    let currentSessionId = null;
+
+    async function loadMe() {
+      try {
+        const me = await api("/api/auth/me");
+        renderUserPill(me);
+      } catch (e) { /* redirected on 401 */ }
+    }
+
+    async function loadSessions() {
+      const sessions = await api("/api/chat/sessions");
+      const list = document.getElementById("session-list");
+      document.getElementById("sessions-empty").classList.toggle("hidden", sessions.length > 0);
+      list.innerHTML = "";
+      for (const s of sessions) {
+        const row = document.createElement("div");
+        row.className = "session-row" + (s.id === currentSessionId ? " active" : "");
+        row.textContent = s.title;
+        row.onclick = () => openSession(s.id);
+        list.appendChild(row);
+      }
+      if (sessions.length && !currentSessionId) await openSession(sessions[0].id);
+    }
+
+    async function newSession() {
+      const s = await api("/api/chat/sessions", { method: "POST", body: JSON.stringify({ title: "New chat" }) });
+      currentSessionId = s.id;
+      await loadSessions();
+      renderMessages([]);
+      document.getElementById("message-input").focus();
+    }
+
+    async function openSession(id) {
+      currentSessionId = id;
+      await loadSessions();
+      const msgs = await api(`/api/chat/sessions/${id}/messages`);
+      renderMessages(msgs);
+    }
+
+    function renderMessages(msgs) {
+      const box = document.getElementById("messages");
+      const empty = document.getElementById("messages-empty");
+      box.querySelectorAll(".msg-row").forEach((n) => n.remove());
+      empty.classList.toggle("hidden", msgs.length > 0);
+      for (const m of msgs) {
+        const row = document.createElement("div");
+        row.className = "msg-row " + m.role;
+        if (m.role === "user") {
+          const bubble = document.createElement("span");
+          bubble.className = "msg-bubble";
+          bubble.textContent = m.content;
+          row.appendChild(bubble);
+        } else {
+          const text = document.createElement("div");
+          text.className = "msg-text" + (m.pending ? " pending" : "");
+          text.textContent = m.content;
+          row.appendChild(text);
+        }
+        box.appendChild(row);
+      }
+      box.scrollTop = box.scrollHeight;
+      const stream = document.querySelector(".chat-stream");
+      if (stream) stream.scrollTop = stream.scrollHeight;
+    }
+
+    async function send() {
+      const input = document.getElementById("message-input");
+      const sendBtn = document.getElementById("send-btn");
+      const text = input.value.trim();
+      if (!text) return;
+      if (!currentSessionId) await newSession();
+      input.value = "";
+      input.disabled = true;
+      sendBtn.disabled = true;
+
+      const existing = await api(`/api/chat/sessions/${currentSessionId}/messages`);
+      renderMessages([...existing, { role: "user", content: text }, { role: "assistant", content: "Thinking…", pending: true }]);
+
+      try {
+        await api(`/api/chat/sessions/${currentSessionId}/messages`, {
+          method: "POST", body: JSON.stringify({ message: text }),
+        });
+        const updated = await api(`/api/chat/sessions/${currentSessionId}/messages`);
+        renderMessages(updated);
+        await loadSessions();
+      } catch (e) {
+        const existing2 = await api(`/api/chat/sessions/${currentSessionId}/messages`);
+        renderMessages([...existing2, { role: "assistant", content: "Error: " + e.message }]);
+      } finally {
+        input.disabled = false;
+        sendBtn.disabled = false;
+        input.focus();
+      }
+    }
+
+    async function loadDocuments() {
+      const docs = await api("/api/documents");
+      const list = document.getElementById("doc-list");
+      document.getElementById("docs-empty").classList.toggle("hidden", docs.length > 0);
+      list.innerHTML = "";
+      for (const d of docs) {
+        const row = document.createElement("div");
+        row.className = "kb-item";
+        row.innerHTML = `<span class="kb-icon">TXT</span><span class="kb-meta"><span class="kb-title"></span><span class="kb-date"></span></span>`;
+        row.querySelector(".kb-title").textContent = d.title;
+        row.querySelector(".kb-date").textContent = formatDate(d.created_at);
+        list.appendChild(row);
+      }
+    }
+
+    function togglePasteBox() {
+      const box = document.getElementById("paste-box");
+      box.classList.toggle("hidden");
+      document.getElementById("paste-toggle").textContent = box.classList.contains("hidden")
+        ? "Or paste text instead"
+        : "Hide paste box";
+    }
+
+    async function uploadDoc() {
+      const title = document.getElementById("doc-title").value || "Untitled";
+      const text = document.getElementById("doc-text").value;
+      const status = document.getElementById("upload-status");
+      if (!text.trim()) {
+        status.className = "alert error";
+        status.textContent = "Paste some text first.";
+        return;
+      }
+      status.className = "alert";
+      status.innerHTML = '<span class="spinner"></span> Indexing…';
+      try {
+        await api("/api/documents", { method: "POST", body: JSON.stringify({ title, text }) });
+        status.className = "alert success";
+        status.textContent = "Added to the knowledge base.";
+        document.getElementById("doc-title").value = "";
+        document.getElementById("doc-text").value = "";
+        await loadDocuments();
+      } catch (e) {
+        status.className = "alert error";
+        status.textContent = e.message;
+      }
+    }
+
+    // --- File upload: read client-side, submit as text through the same endpoint ---
+    function looksLikeBinary(text) {
+      if (!text) return false;
+      let bad = 0;
+      const sampleLen = Math.min(text.length, 4000);
+      for (let i = 0; i < sampleLen; i++) {
+        const code = text.charCodeAt(i);
+        // control chars other than tab/newline/CR, or the Unicode replacement char
+        if ((code < 32 && code !== 9 && code !== 10 && code !== 13) || code === 0xfffd) {
+          bad++;
+        }
+      }
+      return bad / sampleLen > 0.01;
+    }
+
+    function readFileAsText(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error || new Error("Could not read file"));
+        reader.readAsText(file);
+      });
+    }
+
+    async function handleFile(file) {
+      const status = document.getElementById("upload-status");
+      if (!file) return;
+      const okExt = /\.(txt|md|markdown|csv|json|log)$/i.test(file.name);
+      if (file.size > 2 * 1024 * 1024) {
+        status.className = "alert error";
+        status.textContent = "That file is too large (max 2 MB as plain text).";
+        return;
+      }
+      status.className = "alert";
+      status.innerHTML = '<span class="spinner"></span> Reading file…';
+      let text;
+      try {
+        text = await readFileAsText(file);
+      } catch (e) {
+        status.className = "alert error";
+        status.textContent = "Couldn't read that file.";
+        return;
+      }
+      if (!okExt && looksLikeBinary(text)) {
+        status.className = "alert error";
+        status.textContent = "That looks like a binary file (e.g. PDF or image) — this app can only read plain text right now (.txt, .md, .csv, .json, .log). Please paste the text instead, or export it as plain text first.";
+        return;
+      }
+      const title = file.name.replace(/\.[^/.]+$/, "");
+      status.innerHTML = '<span class="spinner"></span> Indexing "' + title + '"…';
+      try {
+        await api("/api/documents", { method: "POST", body: JSON.stringify({ title, text }) });
+        status.className = "alert success";
+        status.textContent = `Added "${title}" to the knowledge base.`;
+        await loadDocuments();
+      } catch (e) {
+        status.className = "alert error";
+        status.textContent = e.message;
+      }
+    }
+
+    const dropzone = document.getElementById("dropzone");
+    const fileInput = document.getElementById("file-input");
+    fileInput.addEventListener("change", (e) => {
+      const file = e.target.files && e.target.files[0];
+      handleFile(file);
+      fileInput.value = "";
+    });
+    ["dragenter", "dragover"].forEach((evt) =>
+      dropzone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        dropzone.classList.add("dragover");
+      })
+    );
+    ["dragleave", "drop"].forEach((evt) =>
+      dropzone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        dropzone.classList.remove("dragover");
+      })
+    );
+    dropzone.addEventListener("drop", (e) => {
+      const file = e.dataTransfer.files && e.dataTransfer.files[0];
+      handleFile(file);
+    });
+
+    document.getElementById("message-input").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") send();
+    });
+
+    loadMe();
+    loadSessions();
+    loadDocuments();
+  </script>
+</body>
+</html>

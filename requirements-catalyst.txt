@@ -1,0 +1,3 @@
+# Extra dependency needed only when STORE_BACKEND=catalyst (production, deployed on Catalyst AppSail).
+# Not needed for local dev/tests, which use the sqlite backend.
+zcatalyst-sdk==1.6.0
