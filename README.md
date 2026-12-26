@@ -9,6 +9,12 @@ Catalyst AppSail with Catalyst Data Store as the database.
 
 **Live demo:** https://ragv2-app-50049465443.development.catalystappsail.in
 
+## Documentation
+
+[`docs/DOCUMENTATION.md`](docs/DOCUMENTATION.md) — architecture, the ingestion/retrieval flow, and
+a glossary of every non-obvious term used in this project (chunking, embeddings, cosine similarity,
+RBAC, and more).
+
 ## Screens
 
 - **Sign in** — email/password, warm minimal card.
